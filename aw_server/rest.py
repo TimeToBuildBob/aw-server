@@ -170,7 +170,12 @@ def _parse_event(data) -> Event:
         raise BadRequest("InvalidEvent", "Event must be a JSON object")
     try:
         _validate_event_data(data.get("data"))
-        return Event(**repair_surrogates(data))
+        event = Event(**repair_surrogates(data))
+        # The end time must be a representable date.
+        _ = event.timestamp + event.duration
+        return event
+    except OverflowError:
+        raise BadRequest("InvalidEvent", "Invalid event: end time is out of range")
     except (ValueError, TypeError) as e:
         raise BadRequest("InvalidEvent", f"Invalid event: {e}")
 
@@ -433,6 +438,10 @@ class HeartbeatResource(Resource):
             return {"message": "Server busy, try again later"}, 503
         try:
             event = current_app.api.heartbeat(bucket_id, heartbeat, pulsetime)
+        except OverflowError:
+            # The merge window (last event end + pulsetime) is past the largest date;
+            # it is computed before anything is stored.
+            raise BadRequest("InvalidParameter", "Parameter pulsetime is out of range")
         finally:
             self.lock.release()
         return event.to_json_dict(), 200

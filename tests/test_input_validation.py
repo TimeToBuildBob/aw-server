@@ -180,3 +180,42 @@ def test_heartbeat_nonfinite_pulsetime(flask_client, bucket, pulsetime, seeded):
     )
     assert followup.status_code == 200
     assert followup.json["duration"] == (2 if seeded else 0)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"timestamp": TS, "duration": 1e12, "data": {}},
+        {"timestamp": TS, "duration": 1e15, "data": {}},
+        {"timestamp": "9999-12-31T23:59:59Z", "duration": 10, "data": {}},
+    ],
+)
+@pytest.mark.parametrize("route", ["events", "heartbeat?pulsetime=1"])
+def test_out_of_range_end_time_rejected(flask_client, bucket, event, route):
+    r = flask_client.post(f"/api/0/buckets/{bucket}/{route}", json=event)
+    assert_bad_request(r, "out of range")
+    assert flask_client.get(f"/api/0/buckets/{bucket}/events").json == []
+
+
+@pytest.mark.parametrize("pulsetime", ["1e12", "1e15"])
+def test_heartbeat_out_of_range_pulsetime(flask_client, bucket, pulsetime):
+    endpoint = f"/api/0/buckets/{bucket}/heartbeat"
+    heartbeat = {"timestamp": TS, "duration": 0, "data": {"app": "test"}}
+    first = flask_client.post(endpoint, query_string={"pulsetime": "1"}, json=heartbeat)
+    assert first.status_code == 200
+    before = flask_client.get(f"/api/0/buckets/{bucket}/events").json
+    r = flask_client.post(
+        endpoint,
+        query_string={"pulsetime": pulsetime},
+        json=dict(heartbeat, timestamp="2026-01-01T00:00:01Z"),
+    )
+    assert_bad_request(r, "pulsetime")
+    assert flask_client.get(f"/api/0/buckets/{bucket}/events").json == before
+    # A sane follow-up still merges.
+    ok = flask_client.post(
+        endpoint,
+        query_string={"pulsetime": "5"},
+        json=dict(heartbeat, timestamp="2026-01-01T00:00:02Z"),
+    )
+    assert ok.status_code == 200
+    assert ok.json["duration"] == 2
